@@ -11,6 +11,12 @@ class TestPrintFormatSetup(unittest.TestCase):
         self.frappe.db = Mock()
         self.frappe.reload_doc = Mock()
         self.frappe.clear_cache = Mock()
+        # after_install and after_migrate also build the Workspace Sidebar and the
+        # Desktop Icon, which read and write documents.
+        self.frappe.get_doc = Mock()
+        self.frappe.get_meta = Mock()
+        self.frappe.delete_doc = Mock()
+        self.frappe.cache = Mock()
         path = Path(__file__).resolve().parents[1] / "setup/install.py"
         spec = importlib.util.spec_from_file_location("print_format_setup_under_test", path)
         self.module = importlib.util.module_from_spec(spec)

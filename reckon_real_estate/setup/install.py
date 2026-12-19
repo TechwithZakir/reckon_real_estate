@@ -1,10 +1,10 @@
 """Frappe/ERPNext installation checks for supported platform versions."""
 
-from importlib import import_module
 import json
+from importlib import import_module
+from pathlib import Path
 
 import frappe
-
 
 SUPPORTED_MAJOR_VERSIONS = {"15", "16"}
 APP_ROLES = (
@@ -117,6 +117,7 @@ def after_install():
     """Confirm that app schema sync created every Release 1 DocType."""
     ensure_app_roles()
     ensure_app_role_permissions()
+    ensure_workspace_sidebar()
     ensure_desk_navigation()
     cleanup_legacy_modules()
     cleanup_legacy_reports()
@@ -132,6 +133,7 @@ def after_migrate():
     """Recheck the schema after an app update or framework migration."""
     ensure_app_roles()
     ensure_app_role_permissions()
+    ensure_workspace_sidebar()
     ensure_desk_navigation()
     cleanup_legacy_modules()
     cleanup_legacy_reports()
@@ -232,6 +234,54 @@ def ensure_app_report_roles():
             report.save()
 
 
+SIDEBAR = "Real Estate"
+# Frappe looks for the file at <app>/workspace_sidebar/<frappe.scrub(name)>.json.
+SIDEBAR_FILE = Path(__file__).resolve().parents[1] / "workspace_sidebar" / "real_estate.json"
+
+
+def workspace_sidebar_doc() -> dict:
+    """The rail shipped in ``workspace_sidebar/real_estate.json``, minus links this site lacks.
+
+    The file stays the single source of truth: frappe's orphan sweep deletes a standard
+    Workspace Sidebar whose app has no such file, so the rail must not live only in code.
+    """
+    definition = json.loads(SIDEBAR_FILE.read_text(encoding="utf-8"))
+    definition.pop("modified", None)
+    definition["items"] = [
+        item
+        for item in definition["items"]
+        if item["type"] != "Link" or frappe.db.exists(item["link_type"], item["link_to"])
+    ]
+    return definition
+
+
+def ensure_workspace_sidebar():
+    """Create the Real Estate rail from the shipped file.
+
+    Nothing else loads it: frappe imports the file on migrate, but an install creates the
+    Desktop Icon below first, and that icon links to this sidebar. Without the rail the
+    icon fails link validation, which aborts install-app and rolls the app back out of
+    installed_apps. Reading the file here means the icon always has its target.
+    """
+    if not frappe.db.exists("DocType", "Workspace Sidebar") or not SIDEBAR_FILE.exists():
+        return
+    definition = workspace_sidebar_doc()
+    # Frappe v16 names a Workspace Sidebar from its title, which need not be the name
+    # the file asks for, so look for both or a second rail gets inserted.
+    existing = frappe.db.exists("Workspace Sidebar", SIDEBAR) or frappe.db.exists(
+        "Workspace Sidebar", {"title": definition.get("title")}
+    )
+    if existing:
+        sidebar = frappe.get_doc("Workspace Sidebar", existing)
+        sidebar.set("items", definition["items"])
+        sidebar.title = definition.get("title") or sidebar.title
+        if definition.get("header_icon"):
+            sidebar.header_icon = definition["header_icon"]
+        sidebar.save(ignore_permissions=True)
+    else:
+        frappe.get_doc(definition).insert(ignore_permissions=True, ignore_links=True)
+
+
 def ensure_desk_navigation():
     """Keep one Real Estate Desktop Icon after a migration.
 
@@ -260,6 +310,11 @@ def ensure_desk_navigation():
     for name in app_icons:
         if name != "Real Estate":
             frappe.delete_doc("Desktop Icon", name, force=True, ignore_permissions=True)
+
+    # The icon links to the rail, so without it frappe raises LinkValidationError and the
+    # whole install is rolled back. Better a site with no launcher than no app.
+    if not frappe.db.exists("Workspace Sidebar", SIDEBAR):
+        return
 
     values = {
         "label": "Real Estate",
